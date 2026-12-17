@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoStart – Multiplayer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:dark;--bg:#071426;--panel:#10243d;--line:#244563;--blue:#2784e8;--muted:#a9bfd5}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#06101f,#0b2440);color:#f4f8ff;font:16px system-ui,Arial}
+header{padding:18px 22px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+h1{font-size:24px;margin:0}small,.muted{color:var(--muted)}main{max-width:1100px;margin:24px auto;padding:0 16px}
+.panel{background:rgba(16,36,61,.96);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:16px;box-shadow:0 12px 30px #0003}
+input,button{font:inherit;border-radius:10px;padding:12px;border:1px solid var(--line)}
+input{background:#07182b;color:white;width:100%;margin:6px 0 12px}
+button{background:var(--blue);color:white;border:0;font-weight:650;cursor:pointer;margin:4px 3px 4px 0}
+button.secondary{background:#25415f}button.danger{background:#a93646}
+button:disabled{opacity:.5;cursor:not-allowed}.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#game{display:none}.stats{display:flex;gap:12px;flex-wrap:wrap}.stat{background:#07182b;padding:12px 16px;border-radius:12px;min-width:120px}
+#map{height:360px;border-radius:12px;overflow:hidden}#street{width:100%;height:280px;border:0;border-radius:12px;background:#07182b}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;border-bottom:1px solid var(--line)}.msg{min-height:24px;color:#ffd27a}
+.admin{border:1px dashed #47729b}
+@media(max-width:700px){.row{grid-template-columns:1fr}header{padding:14px}h1{font-size:20px}#map{height:300px}}
+</style>
+</head>
+<body>
+<header><h1>🌍 GeoStart</h1><small>Multiplayer · bis zu 20 Spieler</small></header>
+<main>
+<section id="login" class="panel">
+<h2>Spiel beitreten</h2><p class="muted">Gib deinen Namen und den Spielcode ein.</p>
+<label for="name">Spielername</label><input id="name" maxlength="20" placeholder="Dein Name">
+<label for="room">Spielcode</label><input id="room" value="GEO2026" maxlength="20">
+<button id="joinBtn" onclick="join()">Lobby betreten</button><div id="message" class="msg"></div>
+</section>
+<section id="game">
+<div class="panel"><div class="stats">
+<div class="stat"><small>Deine Leben</small><div><b id="lives">6.000</b> / 6.000</div></div>
+<div class="stat"><small>Deine Punkte</small><div><b id="score">0</b></div></div>
+<div class="stat"><small>Spielstatus</small><div><b id="status">Warte auf Start</b></div></div>
+</div><p id="guessText" class="msg">Wähle während einer Runde deinen Tipp auf der Weltkarte.</p></div>
+<div class="row">
+<div class="panel"><h2>Street View</h2><iframe id="street" title="Street View" allowfullscreen loading="lazy"></iframe><p class="muted">Street View erscheint, sobald der Admin eine Runde startet und einen Google Maps API-Schlüssel eingerichtet hat.</p></div>
+<div class="panel"><h2>Dein Tipp auf der Weltkarte</h2><div id="map"></div><button onclick="sendGuess()">Tipp abgeben</button></div>
+</div>
+<div class="panel"><h2>Rangliste</h2><div id="players" class="muted">Noch keine Spieler.</div></div>
+</section>
+<section class="panel admin">
+<h2>Admin-Bereich</h2><p class="muted">Nur für berechtigte Spielleiter. Passwörter werden in Render als Umgebungsvariablen gesetzt.</p>
+<div class="row"><div><label>Admin-Konto</label><input id="adminUser" placeholder="admin1, admin2 oder admin3"></div><div><label>Passwort</label><input id="adminPass" type="password" placeholder="Admin-Passwort"></div></div>
+<button class="secondary" onclick="adminLogin()">Als Admin anmelden</button><div id="adminMessage" class="msg"></div>
+<div id="adminControls" style="display:none">
+<hr><h3>Zielort festlegen</h3><p class="muted">Klicke auf die Weltkarte, um die Zielkoordinaten festzulegen. Nur der Server speichert das Ziel.</p>
+<p id="targetText">Noch kein Zielort ausgewählt.</p><button class="secondary" onclick="saveTarget()">Zielort speichern</button>
+<label>Rundendauer in Sekunden</label><input id="duration" type="number" min="15" max="600" value="120">
+<button class="secondary" onclick="setDuration()">Dauer speichern</button>
+<button onclick="startRound()">Runde starten</button><button class="danger" onclick="endRound()">Runde beenden</button><button class="danger" onclick="resetGame()">Spiel zurücksetzen</button>
+<div id="adminPlayers"></div>
+</div>
+</section>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+let socket=null,map=null,marker=null,guess=null,adminTarget=null,isAdmin=false;
+function join(){
+ const name=document.getElementById('name').value.trim(),room=document.getElementById('room').value.trim();
+ const msg=document.getElementById('message');msg.textContent='';
+ if(!name){msg.textContent='Bitte einen Namen eingeben.';return;}
+ if(!room){msg.textContent='Bitte den Spielcode eingeben.';return;}
+ if(socket)socket.disconnect();
+ socket=io();
+ socket.on('connect',()=>socket.emit('joinGame',{name,room}));
+ socket.on('joined',()=>{document.getElementById('login').style.display='none';document.getElementById('game').style.display='block';initMap();setTimeout(()=>map.invalidateSize(),150);});
+ socket.on('errorMessage',m=>msg.textContent=m);
+ socket.on('gameState',update);
+ socket.on('roundStarted',d=>{document.getElementById('status').textContent='Runde läuft';document.getElementById('guessText').textContent='Wähle deinen Tipp auf der Karte.';document.getElementById('street').src=d.panoramaUrl||'about:blank';});
+ socket.on('roundEnded',()=>document.getElementById('status').textContent='Runde beendet');
+ socket.on('roundResult',r=>document.getElementById('guessText').textContent=`Entfernung: ${r.distanceKm} km · +${r.points} Punkte · -${r.lifeLoss} Leben`);
+ socket.on('guessReceived',()=>document.getElementById('guessText').textContent='Tipp abgegeben!');
+ socket.on('removed',()=>{alert('Du wurdest aus der Lobby entfernt.');location.reload();});
+}
+function initMap(){
+ if(map)return;
+ map=L.map('map').setView([20,0],2);
+ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+ map.on('click',e=>{
+   if(isAdmin){adminTarget=e.latlng;document.getElementById('targetText').textContent=`Ausgewählt: ${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`;return;}
+   guess=e.latlng;if(marker)map.removeLayer(marker);marker=L.marker(guess).addTo(map);
+   document.getElementById('guessText').textContent='Tipp ausgewählt. Tippe auf „Tipp abgeben“.';
+ });
+}
+function sendGuess(){if(!guess||!socket)return alert('Bitte zuerst einen Ort auf der Karte auswählen.');socket.emit('submitGuess',{lat:guess.lat,lng:guess.lng});}
+function update(s){
+ if(!s)return;
+ document.getElementById('status').textContent=s.roundActive?'Runde läuft':'Warte auf Start';
+ const me=s.players.find(p=>p.id===socket?.id);
+ if(me){document.getElementById('lives').textContent=Math.round(me.lives).toLocaleString('de-DE');document.getElementById('score').textContent=Math.round(me.score).toLocaleString('de-DE');}
+ const sorted=[...s.players].sort((a,b)=>b.score-a.score);
+ document.getElementById('players').innerHTML=sorted.length?'<table><thead><tr><th>Platz</th><th>Name</th><th>Leben</th><th>Punkte</th><th>Status</th></tr></thead><tbody>'+sorted.map((p,i)=>`<tr><td>${i+1}</td><td>${escapeHtml(p.name)}</td><td>${p.lives.toLocaleString('de-DE')}</td><td>${p.score.toLocaleString('de-DE')}</td><td>${p.active?'Aktiv':'Ausgeschieden'}</td></tr>`).join('')+'</tbody></table>':'Noch keine Spieler.';
+ if(isAdmin)renderAdminPlayers(s.players);
+}
+function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function adminLogin(){
+ if(!socket){socket=io();socket.on('connect',sendAdminLogin);socket.on('adminLoginResult',adminResult);socket.on('gameState',update);socket.on('adminMessage',m=>document.getElementById('adminMessage').textContent=m);}
+ else {socket.off('adminLoginResult');socket.on('adminLoginResult',adminResult);sendAdminLogin();}
+}
+function sendAdminLogin(){socket.emit('adminLogin',{username:document.getElementById('adminUser').value.trim(),password:document.getElementById('adminPass').value});}
+function adminResult(r){document.getElementById('adminMessage').textContent=r.message|| (r.success?'Admin angemeldet.':'Anmeldung fehlgeschlagen.');if(r.success){isAdmin=true;document.getElementById('adminControls').style.display='block';if(!map){document.getElementById('login').style.display='none';document.getElementById('game').style.display='block';initMap();}else map.invalidateSize();}}
+function saveTarget(){if(!adminTarget)return alert('Bitte zuerst auf die Karte klicken.');socket.emit('setTarget',{lat:adminTarget.lat,lng:adminTarget.lng});}
+function setDuration(){socket.emit('setDuration',Number(document.getElementById('duration').value));}
+function startRound(){socket.emit('startRound');}
+function endRound(){socket.emit('endRound');}
+function resetGame(){if(confirm('Spiel wirklich zurücksetzen?'))socket.emit('resetGame');}
+function renderAdminPlayers(players){
+ document.getElementById('adminPlayers').innerHTML='<h3>Spielerverwaltung</h3>'+players.map(p=>`<div class="panel"><b>${escapeHtml(p.name)}</b> · ${p.lives} Leben · ${p.score} Punkte<br><button class="secondary" onclick="adjust('${p.id}',6000,${p.score})">Leben auffüllen</button><button class="danger" onclick="removePlayer('${p.id}')">Entfernen</button></div>`).join('');
+}
+function adjust(id,lives,score){socket.emit('adjustPlayer',{id,lives,score});}
+function removePlayer(id){if(confirm('Spieler entfernen?'))socket.emit('removePlayer',id);}
+</script>
+</body>
+</html>
